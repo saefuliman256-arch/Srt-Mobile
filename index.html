@@ -1,0 +1,2594 @@
+<!DOCTYPE html>
+<html lang="id" class="dark bg-slate-950">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SRT Studio — Editor & Transkripsi Subtitle AI</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Penangkap Error Global agar tidak pernah tampil layar kosong tanpa pesan -->
+  <script>
+    window.__showBootError = function (msg) {
+      var box = document.getElementById('boot-error-box');
+      var text = document.getElementById('boot-error-text');
+      var loader = document.getElementById('boot-loader');
+      if (loader) loader.style.display = 'none';
+      if (box && text) {
+        text.textContent = msg;
+        box.style.display = 'block';
+      }
+    };
+    window.addEventListener('error', function (e) {
+      if (e && e.message) {
+        window.__showBootError('Kesalahan skrip: ' + e.message);
+      }
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      if (e && e.reason) {
+        var msg = e.reason.message || String(e.reason);
+        window.__showBootError('Kesalahan pemuatan modul: ' + msg);
+      }
+    });
+  </script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500/30 selection:text-indigo-200">
+  <div id="app">
+    <!-- Tampilan awal sebelum modul React selesai dimuat -->
+    <div id="boot-loader" class="min-h-screen flex flex-col items-center justify-center p-6 text-center bg-slate-950">
+      <div class="w-10 h-10 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin mb-4"></div>
+      <p class="text-sm font-medium text-slate-200">Memuat SRT Studio...</p>
+      <p class="text-xs text-slate-500 mt-1">Menyiapkan antarmuka editor dan pemutar media</p>
+    </div>
+
+    <div
+      id="boot-error-box"
+      style="display: none;"
+      class="max-w-lg mx-auto mt-16 p-5 rounded-2xl bg-rose-950/90 border border-rose-500/50 text-rose-200"
+    >
+      <p class="font-semibold text-rose-100 text-sm">Gagal Memuat Aplikasi</p>
+      <p id="boot-error-text" class="text-xs mt-1.5 leading-relaxed"></p>
+      <button
+        onclick="location.reload()"
+        class="mt-4 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium cursor-pointer"
+      >
+        Muat Ulang Halaman
+      </button>
+    </div>
+  </div>
+
+  <!-- Native ES Module tanpa Babel runtime compilation (cepat & stabil di GitHub Pages) -->
+  <script type="module">
+    import React, { useState, useRef, useEffect, useMemo, useCallback } from 'https://esm.sh/react@18.3.1';
+    import { createRoot } from 'https://esm.sh/react-dom@18.3.1/client';
+    import htm from 'https://esm.sh/htm@3.1.1';
+    import {
+      Upload,
+      FileText,
+      Download,
+      Undo2,
+      Redo2,
+      Search,
+      Clock,
+      Languages,
+      Wand2,
+      Plus,
+      Trash2,
+      Scissors,
+      Merge,
+      Play,
+      Pause,
+      AlertTriangle,
+      CheckCircle2,
+      Key,
+      Film,
+      Volume2,
+      X,
+      ChevronUp,
+      ChevronDown,
+      Loader2,
+      Sparkles,
+      RefreshCw,
+      Info,
+      SlidersHorizontal,
+      ArrowDownToLine
+    } from 'https://esm.sh/lucide-react@0.468.0?deps=react@18.3.1';
+
+    const html = htm.bind(React.createElement);
+
+    // ============================================================================
+    // UTILITAS WAKTU & FORMAT SRT
+    // ============================================================================
+
+    const SRT_TIME_REGEX = /^(\d{2}):([0-5]\d):([0-5]\d),(\d{3})$/;
+
+    function generateId() {
+      return Math.random().toString(36).substring(2, 11) + Date.now().toString(36).slice(-4);
+    }
+
+    function msToSrtTime(ms) {
+      const safeMs = Math.max(0, Math.round(ms));
+      const hours = Math.floor(safeMs / 3600000);
+      const minutes = Math.floor((safeMs % 3600000) / 60000);
+      const seconds = Math.floor((safeMs % 60000) / 1000);
+      const milliseconds = safeMs % 1000;
+
+      return (
+        String(hours).padStart(2, '0') +
+        ':' +
+        String(minutes).padStart(2, '0') +
+        ':' +
+        String(seconds).padStart(2, '0') +
+        ',' +
+        String(milliseconds).padStart(3, '0')
+      );
+    }
+
+    function srtTimeToMs(timeStr) {
+      const trimmed = timeStr.trim();
+      const match = SRT_TIME_REGEX.exec(trimmed);
+      if (!match) return null;
+      const hours = parseInt(match[1], 10);
+      const minutes = parseInt(match[2], 10);
+      const seconds = parseInt(match[3], 10);
+      const millis = parseInt(match[4], 10);
+      return hours * 3600000 + minutes * 60000 + seconds * 1000 + millis;
+    }
+
+    function wrapTextToTwoLines(rawText, maxCharsPerLine = 42) {
+      const clean = rawText.replace(/\s+/g, ' ').trim();
+      if (!clean) return '';
+      if (clean.length <= maxCharsPerLine) return clean;
+
+      const words = clean.split(' ');
+      if (words.length === 1) {
+        return clean.slice(0, maxCharsPerLine) + '\n' + clean.slice(maxCharsPerLine);
+      }
+
+      let bestSplitIndex = -1;
+      let minDiff = Infinity;
+
+      for (let i = 1; i < words.length; i++) {
+        const line1 = words.slice(0, i).join(' ');
+        const line2 = words.slice(i).join(' ');
+        if (line1.length <= maxCharsPerLine && line2.length <= maxCharsPerLine) {
+          const diff = Math.abs(line1.length - line2.length);
+          if (diff < minDiff) {
+            minDiff = diff;
+            bestSplitIndex = i;
+          }
+        }
+      }
+
+      if (bestSplitIndex !== -1) {
+        return words.slice(0, bestSplitIndex).join(' ') + '\n' + words.slice(bestSplitIndex).join(' ');
+      }
+
+      let line1 = '';
+      let idx = 0;
+      while (idx < words.length) {
+        const candidate = line1 ? `${line1} ${words[idx]}` : words[idx];
+        if (candidate.length <= maxCharsPerLine || line1 === '') {
+          line1 = candidate;
+          idx++;
+        } else {
+          break;
+        }
+      }
+      const line2 = words.slice(idx).join(' ');
+      return line2 ? `${line1}\n${line2}` : line1;
+    }
+
+    function splitLongSubtitleIntoBlocks(startMs, endMs, text, maxCharsPerLine = 42) {
+      const clean = text.replace(/\s+/g, ' ').trim();
+      const maxBlockChars = maxCharsPerLine * 2;
+
+      if (clean.length <= maxBlockChars) {
+        return [
+          {
+            startTime: startMs,
+            endTime: endMs,
+            text: wrapTextToTwoLines(clean, maxCharsPerLine)
+          }
+        ];
+      }
+
+      const words = clean.split(' ');
+      const chunks = [];
+      let currentChunk = '';
+
+      for (const word of words) {
+        const test = currentChunk ? `${currentChunk} ${word}` : word;
+        if (test.length <= maxBlockChars || !currentChunk) {
+          currentChunk = test;
+        } else {
+          chunks.push(currentChunk);
+          currentChunk = word;
+        }
+      }
+      if (currentChunk) chunks.push(currentChunk);
+
+      const totalChars = chunks.reduce((acc, c) => acc + c.length, 0) || 1;
+      const totalDuration = Math.max(500 * chunks.length, endMs - startMs);
+      let cursorTime = startMs;
+
+      return chunks.map((chunk, i) => {
+        const ratio = chunk.length / totalChars;
+        const segDuration =
+          i === chunks.length - 1
+            ? Math.max(400, startMs + totalDuration - cursorTime)
+            : Math.max(400, Math.round(totalDuration * ratio));
+        const segStart = cursorTime;
+        const segEnd = i === chunks.length - 1 ? Math.max(segStart + 400, endMs) : segStart + segDuration;
+        cursorTime = segEnd;
+        return {
+          startTime: segStart,
+          endTime: segEnd,
+          text: wrapTextToTwoLines(chunk, maxCharsPerLine)
+        };
+      });
+    }
+
+    function reindexSubtitles(list) {
+      return list.map((item, idx) => ({
+        ...item,
+        index: idx + 1
+      }));
+    }
+
+    function parseSrtContent(content) {
+      const normalized = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+      if (!normalized) {
+        throw new Error('File SRT kosong atau tidak memiliki teks yang dapat dibaca.');
+      }
+
+      const rawBlocks = normalized.split(/\n{2,}/);
+      const items = [];
+
+      for (let i = 0; i < rawBlocks.length; i++) {
+        const lines = rawBlocks[i].split('\n').map((l) => l.trimEnd());
+        if (lines.length < 2) continue;
+
+        let timeLineIdx = -1;
+        for (let j = 0; j < Math.min(3, lines.length); j++) {
+          if (lines[j].includes('-->')) {
+            timeLineIdx = j;
+            break;
+          }
+        }
+
+        if (timeLineIdx === -1) {
+          throw new Error(
+            `Format timestamp tidak ditemukan pada blok ke-${i + 1}. Pastikan menggunakan format HH:MM:SS,mmm --> HH:MM:SS,mmm.`
+          );
+        }
+
+        const indexNum = timeLineIdx > 0 ? parseInt(lines[0].trim(), 10) || i + 1 : i + 1;
+        const timeParts = lines[timeLineIdx].split('-->').map((p) => p.trim());
+        if (timeParts.length !== 2) {
+          throw new Error(`Timestamp tidak valid pada blok ke-${i + 1}: "${lines[timeLineIdx]}"`);
+        }
+
+        const startNorm = timeParts[0].replace('.', ',');
+        const endNorm = timeParts[1].replace('.', ',');
+        const startMs = srtTimeToMs(startNorm);
+        const endMs = srtTimeToMs(endNorm);
+
+        if (startMs === null || endMs === null) {
+          throw new Error(
+            `Format waktu tidak valid pada blok ke-${i + 1}: "${lines[timeLineIdx]}". Wajib HH:MM:SS,mmm.`
+          );
+        }
+
+        const text = lines.slice(timeLineIdx + 1).join('\n').trim();
+        items.push({
+          id: generateId(),
+          index: indexNum,
+          startTime: startMs,
+          endTime: endMs,
+          startStr: startNorm,
+          endStr: endNorm,
+          text
+        });
+      }
+
+      if (items.length === 0) {
+        throw new Error('Tidak ada blok subtitle valid yang berhasil diuraikan dari file SRT.');
+      }
+
+      return items;
+    }
+
+    function serializeToSrt(items) {
+      return (
+        items
+          .map((item, idx) => {
+            const num = idx + 1;
+            const start = srtTimeToMs(item.startStr) !== null ? item.startStr : msToSrtTime(item.startTime);
+            const end = srtTimeToMs(item.endStr) !== null ? item.endStr : msToSrtTime(item.endTime);
+            return `${num}\n${start} --> ${end}\n${item.text.trim()}`;
+          })
+          .join('\n\n') + '\n'
+      );
+    }
+
+    // ============================================================================
+    // VALIDASI ATURAN FORMAT SRT
+    // ============================================================================
+
+    function validateSubtitleItem(item, idx, allItems) {
+      const issues = [];
+
+      if (item.index !== idx + 1) {
+        issues.push({
+          type: 'error',
+          code: 'BAD_INDEX',
+          message: `Nomor urut seharusnya ${idx + 1} (saat ini ${item.index}).`
+        });
+      }
+
+      const parsedStart = srtTimeToMs(item.startStr);
+      const parsedEnd = srtTimeToMs(item.endStr);
+
+      if (parsedStart === null) {
+        issues.push({
+          type: 'error',
+          code: 'INVALID_START_FORMAT',
+          message: 'Format waktu mulai salah (wajib HH:MM:SS,mmm).'
+        });
+      }
+      if (parsedEnd === null) {
+        issues.push({
+          type: 'error',
+          code: 'INVALID_END_FORMAT',
+          message: 'Format waktu selesai salah (wajib HH:MM:SS,mmm).'
+        });
+      }
+
+      if (parsedStart !== null && parsedEnd !== null && parsedEnd <= parsedStart) {
+        issues.push({
+          type: 'error',
+          code: 'NEGATIVE_OR_ZERO_DURATION',
+          message: 'Waktu selesai harus lebih besar dari waktu mulai.'
+        });
+      }
+
+      if (idx > 0 && parsedStart !== null) {
+        const prev = allItems[idx - 1];
+        const prevEnd = srtTimeToMs(prev.endStr) ?? prev.endTime;
+        if (prevEnd > parsedStart) {
+          issues.push({
+            type: 'error',
+            code: 'OVERLAP',
+            message: `Tumpang tindih ${prevEnd - parsedStart} ms dengan baris #${idx}.`
+          });
+        }
+      }
+
+      if (!item.text.trim()) {
+        issues.push({
+          type: 'warning',
+          code: 'EMPTY_TEXT',
+          message: 'Teks subtitle kosong.'
+        });
+      }
+
+      const lines = item.text.split('\n');
+      if (lines.length > 2) {
+        issues.push({
+          type: 'warning',
+          code: 'TOO_MANY_LINES',
+          message: `Terdiri dari ${lines.length} baris (maksimal 2 baris per blok).`
+        });
+      }
+
+      const longLines = lines.filter((l) => l.length > 42);
+      if (longLines.length > 0) {
+        const maxLen = Math.max(...longLines.map((l) => l.length));
+        issues.push({
+          type: 'warning',
+          code: 'LINE_TOO_LONG',
+          message: `Baris terlalu panjang (${maxLen}/42 karakter).`
+        });
+      }
+
+      return issues;
+    }
+
+    // ============================================================================
+    // EKSTRAKSI AUDIO & PEMROSESAN MEDIA UNTUK GEMINI API
+    // ============================================================================
+
+    function audioBufferToWavBlob(buffer) {
+      const numChannels = 1;
+      const sampleRate = buffer.sampleRate;
+      const samples = buffer.getChannelData(0);
+      const byteRate = sampleRate * numChannels * 2;
+      const blockAlign = numChannels * 2;
+      const dataSize = samples.length * 2;
+      const wavBuffer = new ArrayBuffer(44 + dataSize);
+      const view = new DataView(wavBuffer);
+
+      const writeString = (offset, str) => {
+        for (let i = 0; i < str.length; i++) {
+          view.setUint8(offset + i, str.charCodeAt(i));
+        }
+      };
+
+      writeString(0, 'RIFF');
+      view.setUint32(4, 36 + dataSize, true);
+      writeString(8, 'WAVE');
+      writeString(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, numChannels, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, byteRate, true);
+      view.setUint16(32, blockAlign, true);
+      view.setUint16(34, 16, true);
+      writeString(36, 'data');
+      view.setUint32(40, dataSize, true);
+
+      let offset = 44;
+      for (let i = 0; i < samples.length; i++, offset += 2) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      }
+
+      return new Blob([wavBuffer], { type: 'audio/wav' });
+    }
+
+    async function extractAudioTo16kWav(file, onProgress) {
+      onProgress('Membaca data biner file media...', 15);
+      const arrayBuffer = await file.arrayBuffer();
+
+      onProgress('Mendekode trek audio melalui Web Audio API...', 35);
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const tempCtx = new AudioCtx();
+      let decodedBuffer;
+      try {
+        decodedBuffer = await tempCtx.decodeAudioData(arrayBuffer);
+      } finally {
+        await tempCtx.close();
+      }
+
+      onProgress('Melakukan resampling ke audio mono 16kHz yang efisien...', 55);
+      const targetSampleRate = 16000;
+      const targetLength = Math.max(1, Math.ceil(decodedBuffer.duration * targetSampleRate));
+      const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      const offlineCtx = new OfflineCtx(1, targetLength, targetSampleRate);
+
+      const source = offlineCtx.createBufferSource();
+      source.buffer = decodedBuffer;
+      source.connect(offlineCtx.destination);
+      source.start(0);
+
+      const renderedBuffer = await offlineCtx.startRendering();
+      const wavBlob = audioBufferToWavBlob(renderedBuffer);
+
+      if (wavBlob.size > 22 * 1024 * 1024) {
+        throw new Error(
+          `Durasi audio terlalu panjang sehingga ukuran ekstraksi WAV (${(wavBlob.size / (1024 * 1024)).toFixed(1)} MB) melebihi batas unggahan inline. Gunakan file dengan durasi lebih pendek (maksimal sekitar 11 menit).`
+        );
+      }
+
+      onProgress('Mengodekan audio ke format base64...', 70);
+      const base64 = await blobToBase64(wavBlob);
+      return { base64, mimeType: 'audio/wav' };
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = reader.result;
+          const base64 = typeof dataUrl === 'string' ? dataUrl.split(',')[1] : '';
+          if (!base64) reject(new Error('Gagal mengonversi media ke base64.'));
+          else resolve(base64);
+        };
+        reader.onerror = () => reject(new Error('Terjadi kesalahan saat membaca file media.'));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function callGeminiGenerateContent({ apiKey, model, parts, responseSchema }) {
+      const modelsToTry = [model];
+      if (model !== 'gemini-3.5-flash-lite') {
+        modelsToTry.push('gemini-3.5-flash-lite');
+      }
+
+      let lastError = null;
+
+      for (const currentModel of modelsToTry) {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          currentModel
+        )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+        const maxRetries = 3;
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          try {
+            const res = await fetch(endpoint, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts }],
+                generationConfig: {
+                  responseMimeType: 'application/json',
+                  responseSchema
+                }
+              })
+            });
+
+            const data = await res.json().catch(() => null);
+            if (!res.ok) {
+              const apiMessage =
+                data && typeof data === 'object' && data.error && data.error.message
+                  ? String(data.error.message)
+                  : `Permintaan Gemini API gagal dengan status HTTP ${res.status}.`;
+
+              if (
+                res.status === 404 ||
+                /no longer available|not found|deprecated/i.test(apiMessage)
+              ) {
+                lastError = new Error(apiMessage);
+                break;
+              }
+
+              if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
+                await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, attempt)));
+                continue;
+              }
+              throw new Error(apiMessage);
+            }
+
+            const candidateParts =
+              data &&
+              typeof data === 'object' &&
+              Array.isArray(data.candidates) &&
+              data.candidates[0]?.content?.parts
+                ? data.candidates[0].content.parts
+                : [];
+
+            return Array.isArray(candidateParts)
+              ? candidateParts
+                  .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+                  .join('')
+              : '';
+          } catch (err) {
+            lastError = err instanceof Error ? err : new Error('Gagal menghubungi Gemini API.');
+            if (/no longer available|not found|deprecated/i.test(lastError.message)) {
+              break;
+            }
+            if (attempt < maxRetries) {
+              await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, attempt)));
+              continue;
+            }
+          }
+        }
+      }
+
+      throw lastError || new Error('Gagal memproses permintaan Gemini API.');
+    }
+
+    // ============================================================================
+    // KOMPONEN UTAMA: SRT STUDIO
+    // ============================================================================
+
+    const TARGET_LANGUAGES = [
+      'Bahasa Indonesia',
+      'Bahasa Inggris (English)',
+      'Bahasa Jepang (日本語)',
+      'Bahasa Korea (한국어)',
+      'Bahasa Arab (العربية)',
+      'Bahasa Mandarin (中文)',
+      'Bahasa Spanyol (Español)',
+      'Bahasa Prancis (Français)',
+      'Bahasa Jerman (Deutsch)',
+      'Bahasa Jawa',
+      'Bahasa Sunda',
+      'Kustom...'
+    ];
+
+    function App() {
+      const [sessionApiKey, setSessionApiKey] = useState(() => {
+        try {
+          return sessionStorage.getItem('srt_studio_gemini_key') || '';
+        } catch {
+          return '';
+        }
+      });
+      const [selectedModel, setSelectedModel] = useState(() => {
+        try {
+          return sessionStorage.getItem('srt_studio_gemini_model') || 'gemini-3-flash-preview';
+        } catch {
+          return 'gemini-3-flash-preview';
+        }
+      });
+      const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+      const [tempKeyInput, setTempKeyInput] = useState('');
+      const [tempModelInput, setTempModelInput] = useState('gemini-3-flash-preview');
+
+      const [subtitles, setSubtitles] = useState([]);
+      const [historyPast, setHistoryPast] = useState([]);
+      const [historyFuture, setHistoryFuture] = useState([]);
+      const [selectedIds, setSelectedIds] = useState(() => new Set());
+
+      const [mediaInfo, setMediaInfo] = useState(null);
+      const [currentTimeMs, setCurrentTimeMs] = useState(0);
+      const [isPlaying, setIsPlaying] = useState(false);
+      const [autoScroll, setAutoScroll] = useState(true);
+      const [projectName, setProjectName] = useState('subtitle');
+
+      const [activeToolPanel, setActiveToolPanel] = useState('none');
+
+      const [findQuery, setFindQuery] = useState('');
+      const [replaceQuery, setReplaceQuery] = useState('');
+      const [caseSensitive, setCaseSensitive] = useState(false);
+      const [currentMatchIdx, setCurrentMatchIdx] = useState(0);
+
+      const [syncOffsetMs, setSyncOffsetMs] = useState(0);
+      const [syncScope, setSyncScope] = useState('all');
+
+      const [targetLang, setTargetLang] = useState('Bahasa Indonesia');
+      const [customLang, setCustomLang] = useState('');
+      const [translateScope, setTranslateScope] = useState('all');
+
+      const [progress, setProgress] = useState({
+        active: false,
+        title: '',
+        detail: '',
+        percent: 0
+      });
+      const [errorBanner, setErrorBanner] = useState(null);
+      const [successToast, setSuccessToast] = useState(null);
+
+      const videoRef = useRef(null);
+      const audioRef = useRef(null);
+      const mediaInputRef = useRef(null);
+      const srtInputRef = useRef(null);
+      const rowRefs = useRef({});
+
+      const saveSessionSettings = (key, modelName) => {
+        const trimmed = key.trim();
+        const cleanModel = (modelName || 'gemini-3-flash-preview').trim();
+        setSessionApiKey(trimmed);
+        setSelectedModel(cleanModel);
+        try {
+          if (trimmed) sessionStorage.setItem('srt_studio_gemini_key', trimmed);
+          else sessionStorage.removeItem('srt_studio_gemini_key');
+          sessionStorage.setItem('srt_studio_gemini_model', cleanModel);
+        } catch {
+          // Abaikan jika sessionStorage dibatasi
+        }
+      };
+
+      const resolveGeminiApiKey = useCallback(() => {
+        const effectiveKey = sessionApiKey.trim();
+        if (!effectiveKey) {
+          setTempKeyInput('');
+          setTempModelInput(selectedModel);
+          setShowApiKeyModal(true);
+          throw new Error(
+            'API Key Gemini diperlukan untuk fitur transkripsi & terjemahan AI. Masukkan API Key Gemini Anda pada jendela pengaturan.'
+          );
+        }
+        return effectiveKey;
+      }, [sessionApiKey, selectedModel]);
+
+      const showToast = useCallback((msg) => {
+        setSuccessToast(msg);
+        setTimeout(() => {
+          setSuccessToast((prev) => (prev === msg ? null : prev));
+        }, 4000);
+      }, []);
+
+      // ==========================================================================
+      // MANAJEMEN STATE & UNDO / REDO (MAKSIMAL 50 LANGKAH)
+      // ==========================================================================
+
+      const commitSubtitles = useCallback((updater) => {
+        setSubtitles((prev) => {
+          const next = typeof updater === 'function' ? updater(prev) : updater;
+          setHistoryPast((past) => [...past.slice(-49), prev]);
+          setHistoryFuture([]);
+          return next;
+        });
+      }, []);
+
+      const handleUndo = useCallback(() => {
+        setHistoryPast((past) => {
+          if (past.length === 0) return past;
+          const previous = past[past.length - 1];
+          const newPast = past.slice(0, -1);
+          setSubtitles((current) => {
+            setHistoryFuture((future) => [current, ...future.slice(0, 49)]);
+            return previous;
+          });
+          return newPast;
+        });
+      }, []);
+
+      const handleRedo = useCallback(() => {
+        setHistoryFuture((future) => {
+          if (future.length === 0) return future;
+          const next = future[0];
+          const newFuture = future.slice(1);
+          setSubtitles((current) => {
+            setHistoryPast((past) => [...past.slice(-49), current]);
+            return next;
+          });
+          return newFuture;
+        });
+      }, []);
+
+      useEffect(() => {
+        const onKeyDown = (e) => {
+          const target = e.target;
+          const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+          if ((e.ctrlKey || e.metaKey) && !isInput) {
+            if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
+              e.preventDefault();
+              handleUndo();
+            } else if (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey)) {
+              e.preventDefault();
+              handleRedo();
+            }
+          }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+      }, [handleUndo, handleRedo]);
+
+      useEffect(() => {
+        return () => {
+          if (mediaInfo?.url) {
+            URL.revokeObjectURL(mediaInfo.url);
+          }
+        };
+      }, [mediaInfo]);
+
+      // ==========================================================================
+      // VALIDASI REAL-TIME SEMUA BARIS
+      // ==========================================================================
+
+      const validationMap = useMemo(() => {
+        const map = {};
+        subtitles.forEach((item, idx) => {
+          map[item.id] = validateSubtitleItem(item, idx, subtitles);
+        });
+        return map;
+      }, [subtitles]);
+
+      const totalIssuesCount = useMemo(() => {
+        return Object.values(validationMap).reduce((sum, issues) => sum + issues.length, 0);
+      }, [validationMap]);
+
+      // ==========================================================================
+      // SUBTITLE AKTIF BERDASARKAN WAKTU PEMUTARAN VIDEO/AUDIO
+      // ==========================================================================
+
+      const activeSubtitle = useMemo(() => {
+        return (
+          subtitles.find((item) => {
+            const start = srtTimeToMs(item.startStr) ?? item.startTime;
+            const end = srtTimeToMs(item.endStr) ?? item.endTime;
+            return currentTimeMs >= start && currentTimeMs <= end;
+          }) || null
+        );
+      }, [subtitles, currentTimeMs]);
+
+      useEffect(() => {
+        if (autoScroll && activeSubtitle && rowRefs.current[activeSubtitle.id]) {
+          rowRefs.current[activeSubtitle.id]?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'nearest'
+          });
+        }
+      }, [activeSubtitle, autoScroll]);
+
+      // ==========================================================================
+      // 1. BUAT SRT VIA GEMINI API (TRANSKRIPSI VIDEO/AUDIO)
+      // ==========================================================================
+
+      const handleMediaUpload = async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+
+        setErrorBanner(null);
+
+        const isVideo = file.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi)$/i.test(file.name);
+        const isAudio = file.type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|aac|flac)$/i.test(file.name);
+
+        if (!isVideo && !isAudio) {
+          setErrorBanner(
+            'Format file tidak didukung. Harap unggah file video (MP4, WebM, MOV) atau audio (MP3, WAV, M4A, OGG).'
+          );
+          return;
+        }
+
+        if (mediaInfo?.url) {
+          URL.revokeObjectURL(mediaInfo.url);
+        }
+        const objectUrl = URL.createObjectURL(file);
+        const baseName = file.name.replace(/\.[^/.]+$/, '');
+        setProjectName(baseName || 'subtitle');
+        setMediaInfo({
+          url: objectUrl,
+          name: file.name,
+          type: isVideo ? 'video' : 'audio',
+          mimeType: file.type || (isVideo ? 'video/mp4' : 'audio/mpeg'),
+          size: file.size,
+          file
+        });
+        setCurrentTimeMs(0);
+        setIsPlaying(false);
+
+        try {
+          const apiKey = resolveGeminiApiKey();
+
+          setProgress({
+            active: true,
+            title: 'Mempersiapkan Media untuk Transkripsi AI',
+            detail: 'Memeriksa ukuran dan format file...',
+            percent: 10
+          });
+
+          let payloadBase64 = '';
+          let payloadMimeType = '';
+
+          const EIGHTEEN_MB = 18 * 1024 * 1024;
+          if (isVideo || file.size >= EIGHTEEN_MB) {
+            try {
+              const extracted = await extractAudioTo16kWav(file, (detail, percent) => {
+                setProgress({
+                  active: true,
+                  title: 'Mengekstrak Trek Audio',
+                  detail,
+                  percent
+                });
+              });
+              payloadBase64 = extracted.base64;
+              payloadMimeType = extracted.mimeType;
+            } catch (extractErr) {
+              if (file.size < EIGHTEEN_MB) {
+                setProgress({
+                  active: true,
+                  title: 'Mengodekan Media Langsung',
+                  detail: 'Mengonversi file media ke base64...',
+                  percent: 60
+                });
+                payloadBase64 = await blobToBase64(file);
+                payloadMimeType = file.type || (isVideo ? 'video/mp4' : 'audio/mpeg');
+              } else {
+                throw extractErr;
+              }
+            }
+          } else {
+            setProgress({
+              active: true,
+              title: 'Mempersiapkan Audio',
+              detail: 'Mengonversi file audio ke base64...',
+              percent: 55
+            });
+            payloadBase64 = await blobToBase64(file);
+            payloadMimeType = file.type || 'audio/mpeg';
+          }
+
+          setProgress({
+            active: true,
+            title: 'Mentranskripsi dengan Gemini AI',
+            detail: `Mengirim audio ke ${selectedModel} dan menyusun timestamp akurat...`,
+            percent: 80
+          });
+
+          const rawJsonText = await callGeminiGenerateContent({
+            apiKey,
+            model: selectedModel,
+            parts: [
+              {
+                inlineData: {
+                  mimeType: payloadMimeType,
+                  data: payloadBase64
+                }
+              },
+              {
+                text:
+                  'Transkripsikan seluruh ucapan dalam audio/video ini secara akurat sesuai bahasa aslinya. ' +
+                  'Kembalikan hasil HANYA dalam format JSON array berisi objek dengan properti "start" (waktu mulai dalam detik, angka desimal), ' +
+                  '"end" (waktu selesai dalam detik, angka desimal), dan "text" (teks transkripsi). ' +
+                  'Pecah menjadi kalimat atau frasa alami yang singkat (ideal 1-2 baris, maksimal ~80 karakter per segmen) dan pastikan waktu berurutan tanpa tumpang tindih.'
+              }
+            ],
+            responseSchema: {
+              type: 'ARRAY',
+              description: 'Daftar segmen subtitle dengan waktu mulai dan selesai dalam detik.',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  start: {
+                    type: 'NUMBER',
+                    description: 'Waktu mulai segmen dalam detik (contoh: 1.25)'
+                  },
+                  end: {
+                    type: 'NUMBER',
+                    description: 'Waktu selesai segmen dalam detik (contoh: 4.80)'
+                  },
+                  text: {
+                    type: 'STRING',
+                    description: 'Teks ucapan pada rentang waktu tersebut'
+                  }
+                },
+                required: ['start', 'end', 'text']
+              }
+            }
+          });
+
+          setProgress({
+            active: true,
+            title: 'Memvalidasi Hasil Transkripsi',
+            detail: 'Memeriksa struktur JSON dan memformat blok SRT...',
+            percent: 95
+          });
+
+          if (!rawJsonText) {
+            throw new Error('Gemini API mengembalikan respons kosong. Pastikan file memiliki suara yang jelas.');
+          }
+
+          let parsedData;
+          try {
+            parsedData = JSON.parse(rawJsonText);
+          } catch {
+            throw new Error('Respons dari Gemini AI bukan format JSON yang valid.');
+          }
+
+          if (!Array.isArray(parsedData) || parsedData.length === 0) {
+            throw new Error('Hasil transkripsi kosong atau tidak berupa daftar segmen subtitle.');
+          }
+
+          const validatedBlocks = [];
+          for (let i = 0; i < parsedData.length; i++) {
+            const entry = parsedData[i];
+            if (
+              typeof entry !== 'object' ||
+              entry === null ||
+              typeof entry.start !== 'number' ||
+              !Number.isFinite(entry.start) ||
+              entry.start < 0 ||
+              typeof entry.end !== 'number' ||
+              !Number.isFinite(entry.end) ||
+              entry.end <= entry.start ||
+              typeof entry.text !== 'string'
+            ) {
+              throw new Error(
+                `Data JSON dari Gemini gagal validasi pada segmen ke-${i + 1}: pastikan "start" >= 0, "end" > "start", dan "text" valid.`
+              );
+            }
+
+            const cleanText = entry.text.trim();
+            if (!cleanText) continue;
+
+            const startMs = Math.round(entry.start * 1000);
+            const endMs = Math.round(entry.end * 1000);
+
+            const formattedSegments = splitLongSubtitleIntoBlocks(startMs, endMs, cleanText, 42);
+            for (const seg of formattedSegments) {
+              validatedBlocks.push({
+                id: generateId(),
+                index: validatedBlocks.length + 1,
+                startTime: seg.startTime,
+                endTime: seg.endTime,
+                startStr: msToSrtTime(seg.startTime),
+                endStr: msToSrtTime(seg.endTime),
+                text: seg.text
+              });
+            }
+          }
+
+          if (validatedBlocks.length === 0) {
+            throw new Error('Tidak ada teks percakapan yang terdeteksi dalam file media ini.');
+          }
+
+          commitSubtitles(reindexSubtitles(validatedBlocks));
+          setSelectedIds(new Set());
+          showToast(`Berhasil mentranskripsi ${validatedBlocks.length} blok subtitle!`);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Terjadi kesalahan saat memproses transkripsi AI.';
+          setErrorBanner(message);
+        } finally {
+          setProgress({ active: false, title: '', detail: '', percent: 0 });
+        }
+      };
+
+      // ==========================================================================
+      // 2. IMPOR FILE .SRT
+      // ==========================================================================
+
+      const handleSrtImport = async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+
+        setErrorBanner(null);
+        try {
+          const text = await file.text();
+          const parsedItems = parseSrtContent(text);
+          commitSubtitles(parsedItems);
+          setSelectedIds(new Set());
+          if (!mediaInfo) {
+            setProjectName(file.name.replace(/\.srt$/i, '') || 'subtitle');
+          }
+          showToast(`Berhasil mengimpor ${parsedItems.length} baris dari "${file.name}".`);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Gagal membaca file .srt.';
+          setErrorBanner(message);
+        }
+      };
+
+      // ==========================================================================
+      // 3. EDITOR SUBTITLE (TAMBAH, HAPUS, PECAH, GABUNG, EDIT INLINE)
+      // ==========================================================================
+
+      const handleUpdateTimeStr = (id, field, value) => {
+        commitSubtitles((prev) =>
+          prev.map((item) => {
+            if (item.id !== id) return item;
+            const parsed = srtTimeToMs(value);
+            if (field === 'startStr') {
+              return {
+                ...item,
+                startStr: value,
+                startTime: parsed !== null ? parsed : item.startTime
+              };
+            } else {
+              return {
+                ...item,
+                endStr: value,
+                endTime: parsed !== null ? parsed : item.endTime
+              };
+            }
+          })
+        );
+      };
+
+      const handleUpdateText = (id, newText) => {
+        commitSubtitles((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, text: newText } : item))
+        );
+      };
+
+      const handleAddRow = (afterIndex) => {
+        commitSubtitles((prev) => {
+          const insertPos = afterIndex !== undefined ? afterIndex + 1 : prev.length;
+          const refItem = insertPos > 0 ? prev[insertPos - 1] : null;
+          const nextItem = insertPos < prev.length ? prev[insertPos] : null;
+
+          const startMs = refItem ? (srtTimeToMs(refItem.endStr) ?? refItem.endTime) + 100 : 0;
+          let endMs = startMs + 2000;
+          if (nextItem) {
+            const nextStart = srtTimeToMs(nextItem.startStr) ?? nextItem.startTime;
+            if (nextStart > startMs + 300) {
+              endMs = Math.min(endMs, nextStart - 50);
+            }
+          }
+
+          const newRow = {
+            id: generateId(),
+            index: insertPos + 1,
+            startTime: startMs,
+            endTime: endMs,
+            startStr: msToSrtTime(startMs),
+            endStr: msToSrtTime(endMs),
+            text: ''
+          };
+
+          const updated = [...prev.slice(0, insertPos), newRow, ...prev.slice(insertPos)];
+          return reindexSubtitles(updated);
+        });
+      };
+
+      const handleDeleteRow = (id) => {
+        commitSubtitles((prev) => reindexSubtitles(prev.filter((item) => item.id !== id)));
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      };
+
+      const handleDeleteSelected = () => {
+        if (selectedIds.size === 0) return;
+        const count = selectedIds.size;
+        commitSubtitles((prev) => reindexSubtitles(prev.filter((item) => !selectedIds.has(item.id))));
+        setSelectedIds(new Set());
+        showToast(`${count} baris subtitle dihapus.`);
+      };
+
+      const handleSplitRow = (id, cursorPosition) => {
+        commitSubtitles((prev) => {
+          const idx = prev.findIndex((item) => item.id === id);
+          if (idx === -1) return prev;
+          const target = prev[idx];
+          const text = target.text;
+
+          let splitPos =
+            cursorPosition !== undefined && cursorPosition > 0 && cursorPosition < text.length
+              ? cursorPosition
+              : Math.floor(text.length / 2);
+
+          if (text[splitPos] && text[splitPos] !== ' ' && text[splitPos] !== '\n') {
+            const leftSpace = text.lastIndexOf(' ', splitPos);
+            const rightSpace = text.indexOf(' ', splitPos);
+            if (leftSpace > 0 && (rightSpace === -1 || splitPos - leftSpace <= rightSpace - splitPos)) {
+              splitPos = leftSpace;
+            } else if (rightSpace !== -1) {
+              splitPos = rightSpace;
+            }
+          }
+
+          const part1Text = text.slice(0, splitPos).trim();
+          const part2Text = text.slice(splitPos).trim();
+
+          const startMs = srtTimeToMs(target.startStr) ?? target.startTime;
+          const endMs = srtTimeToMs(target.endStr) ?? target.endTime;
+          const totalDuration = Math.max(200, endMs - startMs);
+          const ratio = text.length > 0 ? Math.max(0.2, Math.min(0.8, splitPos / text.length)) : 0.5;
+          const midMs = Math.round(startMs + totalDuration * ratio);
+
+          const firstBlock = {
+            ...target,
+            endTime: midMs,
+            endStr: msToSrtTime(midMs),
+            text: part1Text
+          };
+
+          const secondBlock = {
+            id: generateId(),
+            index: target.index + 1,
+            startTime: midMs,
+            endTime: endMs,
+            startStr: msToSrtTime(midMs),
+            endStr: msToSrtTime(endMs),
+            text: part2Text
+          };
+
+          const nextList = [...prev.slice(0, idx), firstBlock, secondBlock, ...prev.slice(idx + 1)];
+          return reindexSubtitles(nextList);
+        });
+        showToast('Baris berhasil dipecah menjadi 2 blok.');
+      };
+
+      const handleMergeWithNext = (id) => {
+        commitSubtitles((prev) => {
+          const idx = prev.findIndex((item) => item.id === id);
+          if (idx === -1 || idx >= prev.length - 1) return prev;
+          const curr = prev[idx];
+          const next = prev[idx + 1];
+
+          const mergedText = wrapTextToTwoLines(`${curr.text.trim()} ${next.text.trim()}`, 42);
+          const mergedItem = {
+            ...curr,
+            endTime: next.endTime,
+            endStr: next.endStr,
+            text: mergedText
+          };
+
+          const updated = [...prev.slice(0, idx), mergedItem, ...prev.slice(idx + 2)];
+          return reindexSubtitles(updated);
+        });
+        showToast('Dua baris berhasil digabungkan.');
+      };
+
+      const handleMergeSelected = () => {
+        if (selectedIds.size < 2) return;
+        const selectedIndices = subtitles
+          .map((item, idx) => (selectedIds.has(item.id) ? idx : -1))
+          .filter((idx) => idx !== -1);
+
+        for (let i = 1; i < selectedIndices.length; i++) {
+          if (selectedIndices[i] !== selectedIndices[i - 1] + 1) {
+            setErrorBanner('Pilih baris-baris yang berurutan untuk digabungkan.');
+            return;
+          }
+        }
+
+        const firstIdx = selectedIndices[0];
+        const lastIdx = selectedIndices[selectedIndices.length - 1];
+        const firstItem = subtitles[firstIdx];
+        const lastItem = subtitles[lastIdx];
+
+        const combinedRawText = selectedIndices.map((i) => subtitles[i].text.trim()).join(' ');
+        const mergedItem = {
+          ...firstItem,
+          endTime: lastItem.endTime,
+          endStr: lastItem.endStr,
+          text: wrapTextToTwoLines(combinedRawText, 42)
+        };
+
+        commitSubtitles((prev) =>
+          reindexSubtitles([...prev.slice(0, firstIdx), mergedItem, ...prev.slice(lastIdx + 1)])
+        );
+        setSelectedIds(new Set([mergedItem.id]));
+        showToast(`${selectedIndices.length} baris terpilih berhasil digabungkan.`);
+      };
+
+      // ==========================================================================
+      // CARI & GANTI (FIND & REPLACE)
+      // ==========================================================================
+
+      const matchingSubtitles = useMemo(() => {
+        if (!findQuery) return [];
+        const q = caseSensitive ? findQuery : findQuery.toLowerCase();
+        return subtitles.filter((item) => {
+          const hay = caseSensitive ? item.text : item.text.toLowerCase();
+          return hay.includes(q);
+        });
+      }, [subtitles, findQuery, caseSensitive]);
+
+      const handleFindNavigate = (direction) => {
+        if (matchingSubtitles.length === 0) return;
+        const nextIdx =
+          direction === 'next'
+            ? (currentMatchIdx + 1) % matchingSubtitles.length
+            : (currentMatchIdx - 1 + matchingSubtitles.length) % matchingSubtitles.length;
+        setCurrentMatchIdx(nextIdx);
+        const target = matchingSubtitles[nextIdx];
+        rowRefs.current[target.id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      };
+
+      const handleReplaceOne = () => {
+        if (!findQuery || matchingSubtitles.length === 0) return;
+        const safeIdx = currentMatchIdx % matchingSubtitles.length;
+        const target = matchingSubtitles[safeIdx];
+        const flags = caseSensitive ? 'g' : 'gi';
+        const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(escaped, flags);
+
+        commitSubtitles((prev) =>
+          prev.map((item) =>
+            item.id === target.id ? { ...item, text: item.text.replace(regex, replaceQuery) } : item
+          )
+        );
+        showToast(`Teks pada baris #${target.index} diganti.`);
+      };
+
+      const handleReplaceAll = () => {
+        if (!findQuery || matchingSubtitles.length === 0) return;
+        const flags = caseSensitive ? 'g' : 'gi';
+        const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(escaped, flags);
+        const count = matchingSubtitles.length;
+
+        commitSubtitles((prev) =>
+          prev.map((item) => ({
+            ...item,
+            text: item.text.replace(regex, replaceQuery)
+          }))
+        );
+        showToast(`Berhasil mengganti kecocokan pada ${count} baris.`);
+      };
+
+      // ==========================================================================
+      // 4. SINKRONISASI WAKTU (GESER MILIDETIK)
+      // ==========================================================================
+
+      const handleApplyTimeShift = (deltaMs) => {
+        if (!Number.isFinite(deltaMs) || deltaMs === 0) return;
+        if (syncScope === 'selected' && selectedIds.size === 0) {
+          setErrorBanner('Pilih minimal satu baris subtitle terlebih dahulu untuk menerapkan pergeseran pada pilihan.');
+          return;
+        }
+
+        commitSubtitles((prev) =>
+          prev.map((item) => {
+            if (syncScope === 'selected' && !selectedIds.has(item.id)) {
+              return item;
+            }
+            const rawStart = srtTimeToMs(item.startStr) ?? item.startTime;
+            const rawEnd = srtTimeToMs(item.endStr) ?? item.endTime;
+            const duration = Math.max(100, rawEnd - rawStart);
+
+            const newStart = Math.max(0, rawStart + deltaMs);
+            const newEnd = Math.max(newStart + duration, rawEnd + deltaMs);
+
+            return {
+              ...item,
+              startTime: newStart,
+              endTime: newEnd,
+              startStr: msToSrtTime(newStart),
+              endStr: msToSrtTime(newEnd)
+            };
+          })
+        );
+
+        const sign = deltaMs > 0 ? '+' : '';
+        showToast(
+          `Waktu digeser ${sign}${deltaMs} ms pada ${
+            syncScope === 'all' ? 'semua subtitle' : `${selectedIds.size} subtitle terpilih`
+          }.`
+        );
+      };
+
+      // ==========================================================================
+      // 5. TERJEMAHAN AI (BATCH DENGAN GEMINI API)
+      // ==========================================================================
+
+      const handleTranslateSubtitles = async () => {
+        const finalLang = targetLang === 'Kustom...' ? customLang.trim() : targetLang;
+        if (!finalLang) {
+          setErrorBanner('Masukkan nama bahasa target terjemahan terlebih dahulu.');
+          return;
+        }
+
+        const itemsToTranslate =
+          translateScope === 'selected'
+            ? subtitles.filter((s) => selectedIds.has(s.id))
+            : subtitles;
+
+        if (itemsToTranslate.length === 0) {
+          setErrorBanner('Tidak ada baris subtitle yang dipilih untuk diterjemahkan.');
+          return;
+        }
+
+        setErrorBanner(null);
+
+        try {
+          const apiKey = resolveGeminiApiKey();
+          const BATCH_SIZE = 30;
+          const totalBatches = Math.ceil(itemsToTranslate.length / BATCH_SIZE);
+          const translatedMap = new Map();
+
+          for (let b = 0; b < totalBatches; b++) {
+            const batch = itemsToTranslate.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
+            const percent = Math.round(((b + 0.3) / totalBatches) * 100);
+
+            setProgress({
+              active: true,
+              title: `Menerjemahkan ke ${finalLang}`,
+              detail: `Memproses batch ${b + 1} dari ${totalBatches} (${batch.length} baris)...`,
+              percent
+            });
+
+            const payloadInput = batch.map((item) => ({
+              index: item.index,
+              text: item.text
+            }));
+
+            const rawText = await callGeminiGenerateContent({
+              apiKey,
+              model: selectedModel,
+              parts: [
+                {
+                  text:
+                    `Terjemahkan daftar teks subtitle berikut ke dalam bahasa "${finalLang}" secara alami dan kontekstual. ` +
+                    `ATURAN WAJIB:\n` +
+                    `1. Pertahankan nilai "index" persis sama dengan input.\n` +
+                    `2. Jaga agar setiap blok subtitle ringkas, maksimal 2 baris, dan sekitar 42 karakter per baris.\n` +
+                    `3. Kembalikan HANYA JSON array sesuai skema.\n\n` +
+                    `Data input:\n${JSON.stringify(payloadInput)}`
+                }
+              ],
+              responseSchema: {
+                type: 'ARRAY',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    index: { type: 'INTEGER' },
+                    text: { type: 'STRING' }
+                  },
+                  required: ['index', 'text']
+                }
+              }
+            });
+
+            if (!rawText) {
+              throw new Error(`Respons terjemahan kosong pada batch ${b + 1}.`);
+            }
+
+            let parsed;
+            try {
+              parsed = JSON.parse(rawText);
+            } catch {
+              throw new Error(`Hasil terjemahan pada batch ${b + 1} bukan JSON yang valid.`);
+            }
+
+            if (!Array.isArray(parsed)) {
+              throw new Error(`Format hasil terjemahan tidak valid pada batch ${b + 1}.`);
+            }
+
+            for (const row of parsed) {
+              if (typeof row?.index === 'number' && typeof row?.text === 'string') {
+                translatedMap.set(row.index, wrapTextToTwoLines(row.text.trim(), 42));
+              }
+            }
+          }
+
+          commitSubtitles((prev) =>
+            prev.map((item) => {
+              if (translatedMap.has(item.index)) {
+                return {
+                  ...item,
+                  text: translatedMap.get(item.index)
+                };
+              }
+              return item;
+            })
+          );
+
+          showToast(`Berhasil menerjemahkan ${translatedMap.size} baris ke ${finalLang}!`);
+          setActiveToolPanel('none');
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Gagal menerjemahkan subtitle.';
+          setErrorBanner(message);
+        } finally {
+          setProgress({ active: false, title: '', detail: '', percent: 0 });
+        }
+      };
+
+      // ==========================================================================
+      // 7. PERBAIKI OTOMATIS SEMUA ATURAN SRT
+      // ==========================================================================
+
+      const handleAutoFixAll = () => {
+        if (subtitles.length === 0) return;
+
+        commitSubtitles((prev) => {
+          const expanded = [];
+
+          for (let i = 0; i < prev.length; i++) {
+            const item = prev[i];
+            const parsedStart = srtTimeToMs(item.startStr);
+            const parsedEnd = srtTimeToMs(item.endStr);
+
+            let startMs = parsedStart !== null ? parsedStart : Math.max(0, item.startTime);
+            let endMs = parsedEnd !== null ? parsedEnd : Math.max(startMs + 1000, item.endTime);
+
+            if (endMs <= startMs) {
+              endMs = startMs + 1000;
+            }
+
+            const subBlocks = splitLongSubtitleIntoBlocks(startMs, endMs, item.text, 42);
+            subBlocks.forEach((blk, subIdx) => {
+              expanded.push({
+                id: subIdx === 0 ? item.id : generateId(),
+                index: expanded.length + 1,
+                startTime: blk.startTime,
+                endTime: blk.endTime,
+                startStr: msToSrtTime(blk.startTime),
+                endStr: msToSrtTime(blk.endTime),
+                text: blk.text
+              });
+            });
+          }
+
+          for (let i = 0; i < expanded.length; i++) {
+            if (i > 0) {
+              const prevItem = expanded[i - 1];
+              const currItem = expanded[i];
+
+              if (prevItem.endTime > currItem.startTime) {
+                if (currItem.startTime - prevItem.startTime >= 400) {
+                  prevItem.endTime = currItem.startTime;
+                  prevItem.endStr = msToSrtTime(prevItem.endTime);
+                } else {
+                  const origDur = Math.max(500, currItem.endTime - currItem.startTime);
+                  currItem.startTime = prevItem.endTime + 10;
+                  currItem.endTime = currItem.startTime + origDur;
+                  currItem.startStr = msToSrtTime(currItem.startTime);
+                  currItem.endStr = msToSrtTime(currItem.endTime);
+                }
+              }
+            }
+
+            if (expanded[i].endTime - expanded[i].startTime < 500) {
+              const maxAllowedEnd =
+                i < expanded.length - 1 ? expanded[i + 1].startTime : expanded[i].startTime + 500;
+              expanded[i].endTime = Math.max(
+                expanded[i].startTime + 500,
+                Math.min(expanded[i].startTime + 500, maxAllowedEnd)
+              );
+              if (expanded[i].endTime <= expanded[i].startTime) {
+                expanded[i].endTime = expanded[i].startTime + 500;
+              }
+              expanded[i].endStr = msToSrtTime(expanded[i].endTime);
+            }
+          }
+
+          return reindexSubtitles(expanded);
+        });
+
+        showToast('Semua masalah format, tumpang tindih waktu, dan panjang baris telah diperbaiki otomatis!');
+      };
+
+      // ==========================================================================
+      // 8. EKSPOR FILE .SRT (UTF-8)
+      // ==========================================================================
+
+      const handleExportSrt = () => {
+        if (subtitles.length === 0) {
+          setErrorBanner('Belum ada data subtitle untuk diekspor.');
+          return;
+        }
+
+        const srtContent = serializeToSrt(subtitles);
+        const blob = new Blob([srtContent], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${projectName || 'subtitle'}.srt`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast(`File "${projectName || 'subtitle'}.srt" berhasil diunduh.`);
+      };
+
+      // ==========================================================================
+      // KONTROL PEMUTAR VIDEO/AUDIO
+      // ==========================================================================
+
+      const jumpToTimeMs = (ms) => {
+        const safeSec = Math.max(0, ms / 1000);
+        setCurrentTimeMs(ms);
+        if (mediaInfo?.type === 'video' && videoRef.current) {
+          videoRef.current.currentTime = safeSec;
+          videoRef.current.play().catch(() => {});
+          setIsPlaying(true);
+        } else if (mediaInfo?.type === 'audio' && audioRef.current) {
+          audioRef.current.currentTime = safeSec;
+          audioRef.current.play().catch(() => {});
+          setIsPlaying(true);
+        }
+      };
+
+      const togglePlayPause = () => {
+        const el = mediaInfo?.type === 'video' ? videoRef.current : audioRef.current;
+        if (!el) return;
+        if (el.paused) {
+          el.play().catch(() => {});
+          setIsPlaying(true);
+        } else {
+          el.pause();
+          setIsPlaying(false);
+        }
+      };
+
+      const toggleSelectAll = () => {
+        if (selectedIds.size === subtitles.length && subtitles.length > 0) {
+          setSelectedIds(new Set());
+        } else {
+          setSelectedIds(new Set(subtitles.map((s) => s.id)));
+        }
+      };
+
+      const toggleSelectOne = (id) => {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+      };
+
+      // ==========================================================================
+      // RENDER ANTARMUKA PENGGUNA
+      // ==========================================================================
+
+      return html`
+        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-indigo-500/30 selection:text-indigo-200">
+          <input
+            ref=${mediaInputRef}
+            type="file"
+            accept="video/*,audio/*"
+            onChange=${handleMediaUpload}
+            className="hidden"
+          />
+          <input
+            ref=${srtInputRef}
+            type="file"
+            accept=".srt,text/plain"
+            onChange=${handleSrtImport}
+            className="hidden"
+          />
+
+          <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-3 sm:px-6 py-3">
+            <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-blue-600 flex items-center justify-center shadow-lg shadow-indigo-500/20">
+                  <${FileText} className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h1 className="text-lg font-bold tracking-tight text-white">SRT Studio</h1>
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                      AI Subtitle Editor
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 hidden sm:block">
+                    Transkripsi, edit presisi, validasi format, & terjemahan SRT
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <button
+                  onClick=${() => mediaInputRef.current?.click()}
+                  disabled=${progress.active}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white shadow-sm transition cursor-pointer"
+                  title="Unggah video atau audio untuk ditranskripsi otomatis oleh Gemini AI"
+                >
+                  <${Sparkles} className="w-4 h-4" />
+                  <span>Buat SRT (AI)</span>
+                </button>
+
+                <button
+                  onClick=${() => srtInputRef.current?.click()}
+                  disabled=${progress.active}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+                  title="Impor file .srt yang sudah ada"
+                >
+                  <${Upload} className="w-4 h-4 text-sky-400" />
+                  <span>Impor .SRT</span>
+                </button>
+
+                <button
+                  onClick=${handleExportSrt}
+                  disabled=${subtitles.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-40 disabled:pointer-events-none text-white transition cursor-pointer"
+                  title="Unduh file .srt berformat UTF-8"
+                >
+                  <${Download} className="w-4 h-4" />
+                  <span>Ekspor .SRT</span>
+                </button>
+
+                <div className="h-6 w-px bg-slate-800 mx-0.5 hidden md:block"></div>
+
+                <div className="inline-flex items-center rounded-lg bg-slate-800/80 border border-slate-700/80 p-0.5">
+                  <button
+                    onClick=${handleUndo}
+                    disabled=${historyPast.length === 0}
+                    className="p-1.5 rounded-md hover:bg-slate-700 disabled:opacity-35 text-slate-300 transition cursor-pointer"
+                    title="Undo (Ctrl+Z)"
+                  >
+                    <${Undo2} className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick=${handleRedo}
+                    disabled=${historyFuture.length === 0}
+                    className="p-1.5 rounded-md hover:bg-slate-700 disabled:opacity-35 text-slate-300 transition cursor-pointer"
+                    title="Redo (Ctrl+Y)"
+                  >
+                    <${Redo2} className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <button
+                  onClick=${() => setActiveToolPanel((p) => (p === 'find' ? 'none' : 'find'))}
+                  disabled=${subtitles.length === 0}
+                  className=${`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs sm:text-sm font-medium border transition cursor-pointer disabled:opacity-40 ${
+                    activeToolPanel === 'find'
+                      ? 'bg-sky-600/20 border-sky-500 text-sky-300'
+                      : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  <${Search} className="w-4 h-4" />
+                  <span className="hidden xl:inline">Cari & Ganti</span>
+                </button>
+
+                <button
+                  onClick=${() => setActiveToolPanel((p) => (p === 'sync' ? 'none' : 'sync'))}
+                  disabled=${subtitles.length === 0}
+                  className=${`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs sm:text-sm font-medium border transition cursor-pointer disabled:opacity-40 ${
+                    activeToolPanel === 'sync'
+                      ? 'bg-amber-600/20 border-amber-500 text-amber-300'
+                      : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  <${Clock} className="w-4 h-4" />
+                  <span className="hidden xl:inline">Sinkronisasi</span>
+                </button>
+
+                <button
+                  onClick=${() => setActiveToolPanel((p) => (p === 'translate' ? 'none' : 'translate'))}
+                  disabled=${subtitles.length === 0 || progress.active}
+                  className=${`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs sm:text-sm font-medium border transition cursor-pointer disabled:opacity-40 ${
+                    activeToolPanel === 'translate'
+                      ? 'bg-purple-600/20 border-purple-500 text-purple-300'
+                      : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  <${Languages} className="w-4 h-4" />
+                  <span className="hidden xl:inline">Terjemahkan</span>
+                </button>
+
+                <button
+                  onClick=${handleAutoFixAll}
+                  disabled=${subtitles.length === 0}
+                  className=${`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium border transition cursor-pointer disabled:opacity-40 ${
+                    totalIssuesCount > 0
+                      ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-500/60 text-amber-200'
+                      : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                  title="Perbaiki nomor urut, waktu tumpang tindih, dan pembungkusan teks 2 baris x 42 karakter"
+                >
+                  <${Wand2} className="w-4 h-4 text-amber-400" />
+                  <span className="hidden md:inline">Perbaiki Otomatis</span>
+                  ${totalIssuesCount > 0 &&
+                  html`
+                    <span className="px-1.5 py-0.2 text-[11px] font-bold rounded-full bg-amber-500 text-slate-950">
+                      ${totalIssuesCount}
+                    </span>
+                  `}
+                </button>
+
+                <button
+                  onClick=${() => {
+                    setTempKeyInput(sessionApiKey);
+                    setTempModelInput(selectedModel);
+                    setShowApiKeyModal(true);
+                  }}
+                  className=${`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                    sessionApiKey
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+                  }`}
+                  title="Atur Gemini API Key & Model AI"
+                >
+                  <${Key} className="w-4 h-4" />
+                  <span className="hidden sm:inline">${sessionApiKey ? 'API Key Aktif' : 'Atur API Key'}</span>
+                </button>
+              </div>
+            </div>
+          </header>
+
+          ${progress.active &&
+          html`
+            <div className="bg-indigo-950/90 border-b border-indigo-500/40 px-4 py-3">
+              <div className="max-w-[1600px] mx-auto flex flex-col gap-2">
+                <div className="flex items-center justify-between text-xs sm:text-sm">
+                  <div className="flex items-center gap-2 font-medium text-indigo-200">
+                    <${Loader2} className="w-4 h-4 animate-spin text-indigo-400" />
+                    <span>${progress.title}</span>
+                  </div>
+                  <span className="text-indigo-300 font-mono">${progress.percent}%</span>
+                </div>
+                <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-indigo-500 to-sky-400 transition-all duration-300"
+                    style=${{ width: `${progress.percent}%` }}
+                  ></div>
+                </div>
+                <p className="text-xs text-indigo-300/80">${progress.detail}</p>
+              </div>
+            </div>
+          `}
+
+          ${errorBanner &&
+          html`
+            <div className="bg-rose-950/90 border-b border-rose-500/40 px-4 py-3">
+              <div className="max-w-[1600px] mx-auto flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-rose-200 text-xs sm:text-sm">
+                  <${AlertTriangle} className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-rose-100">Terjadi Kesalahan</p>
+                    <p className="mt-0.5 leading-relaxed">${errorBanner}</p>
+                  </div>
+                </div>
+                <button
+                  onClick=${() => setErrorBanner(null)}
+                  className="p-1 rounded hover:bg-rose-900/60 text-rose-300 cursor-pointer"
+                >
+                  <${X} className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          `}
+
+          ${successToast &&
+          html`
+            <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-slate-900 border border-emerald-500/50 text-emerald-200 shadow-2xl text-xs sm:text-sm">
+              <${CheckCircle2} className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>${successToast}</span>
+            </div>
+          `}
+
+          ${activeToolPanel !== 'none' &&
+          html`
+            <div className="bg-slate-900 border-b border-slate-800 px-4 py-3 shadow-inner">
+              <div className="max-w-[1600px] mx-auto">
+                ${activeToolPanel === 'find' &&
+                html`
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-sky-400 mr-1">
+                        Cari & Ganti
+                      </span>
+                      <input
+                        type="text"
+                        value=${findQuery}
+                        onChange=${(e) => {
+                          setFindQuery(e.target.value);
+                          setCurrentMatchIdx(0);
+                        }}
+                        placeholder="Teks yang dicari..."
+                        className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-500"
+                      />
+                      <input
+                        type="text"
+                        value=${replaceQuery}
+                        onChange=${(e) => setReplaceQuery(e.target.value)}
+                        placeholder="Ganti dengan..."
+                        className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-500"
+                      />
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none px-2">
+                        <input
+                          type="checkbox"
+                          checked=${caseSensitive}
+                          onChange=${(e) => setCaseSensitive(e.target.checked)}
+                          className="rounded border-slate-600 bg-slate-950 text-sky-500"
+                        />
+                        Peka huruf besar/kecil
+                      </label>
+                      <span className="text-xs text-slate-400 font-mono px-2">
+                        ${findQuery
+                          ? matchingSubtitles.length > 0
+                            ? `${(currentMatchIdx % matchingSubtitles.length) + 1} / ${matchingSubtitles.length} cocok`
+                            : '0 cocok'
+                          : 'Masukkan kata kunci'}
+                      </span>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          onClick=${() => handleFindNavigate('prev')}
+                          disabled=${matchingSubtitles.length === 0}
+                          className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer"
+                          title="Kecocokan sebelumnya"
+                        >
+                          <${ChevronUp} className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick=${() => handleFindNavigate('next')}
+                          disabled=${matchingSubtitles.length === 0}
+                          className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer"
+                          title="Kecocokan berikutnya"
+                        >
+                          <${ChevronDown} className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <button
+                        onClick=${handleReplaceOne}
+                        disabled=${matchingSubtitles.length === 0}
+                        className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-medium text-white cursor-pointer"
+                      >
+                        Ganti Satu
+                      </button>
+                      <button
+                        onClick=${handleReplaceAll}
+                        disabled=${matchingSubtitles.length === 0}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-medium text-white cursor-pointer"
+                      >
+                        Ganti Semua
+                      </button>
+                    </div>
+                    <button
+                      onClick=${() => setActiveToolPanel('none')}
+                      className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 cursor-pointer"
+                    >
+                      <${X} className="w-4 h-4" />
+                    </button>
+                  </div>
+                `}
+
+                ${activeToolPanel === 'sync' &&
+                html`
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-amber-400 mr-1">
+                        Sinkronisasi Waktu
+                      </span>
+                      <select
+                        value=${syncScope}
+                        onChange=${(e) => setSyncScope(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
+                      >
+                        <option value="all">Semua Subtitle (${subtitles.length})</option>
+                        <option value="selected">Hanya Terpilih (${selectedIds.size})</option>
+                      </select>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        ${[-1000, -250, -100, 100, 250, 1000].map(
+                          (preset) => html`
+                            <button
+                              key=${preset}
+                              onClick=${() => handleApplyTimeShift(preset)}
+                              className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-mono text-slate-200 cursor-pointer"
+                            >
+                              ${preset > 0 ? `+${preset}ms` : `${preset}ms`}
+                            </button>
+                          `
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 ml-1">
+                        <input
+                          type="number"
+                          step=${50}
+                          value=${syncOffsetMs}
+                          onChange=${(e) => setSyncOffsetMs(parseInt(e.target.value, 10) || 0)}
+                          placeholder="ms (mis. -500)"
+                          className="w-28 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-amber-500"
+                        />
+                        <button
+                          onClick=${() => handleApplyTimeShift(syncOffsetMs)}
+                          disabled=${syncOffsetMs === 0}
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-xs font-medium text-white cursor-pointer"
+                        >
+                          Terapkan (ms)
+                        </button>
+                      </div>
+                    </div>
+                    <button
+                      onClick=${() => setActiveToolPanel('none')}
+                      className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 cursor-pointer"
+                    >
+                      <${X} className="w-4 h-4" />
+                    </button>
+                  </div>
+                `}
+
+                ${activeToolPanel === 'translate' &&
+                html`
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-purple-400">
+                        Terjemahan AI
+                      </span>
+                      <select
+                        value=${targetLang}
+                        onChange=${(e) => setTargetLang(e.target.value)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs sm:text-sm text-white focus:outline-none focus:border-purple-500"
+                      >
+                        ${TARGET_LANGUAGES.map(
+                          (lang) => html`
+                            <option key=${lang} value=${lang}>
+                              ${lang}
+                            </option>
+                          `
+                        )}
+                      </select>
+
+                      ${targetLang === 'Kustom...' &&
+                      html`
+                        <input
+                          type="text"
+                          value=${customLang}
+                          onChange=${(e) => setCustomLang(e.target.value)}
+                          placeholder="Ketik nama bahasa target..."
+                          className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs sm:text-sm text-white focus:outline-none focus:border-purple-500"
+                        />
+                      `}
+
+                      <select
+                        value=${translateScope}
+                        onChange=${(e) => setTranslateScope(e.target.value)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-purple-500"
+                      >
+                        <option value="all">Semua Baris (${subtitles.length})</option>
+                        <option value="selected">Hanya Terpilih (${selectedIds.size})</option>
+                      </select>
+
+                      <button
+                        onClick=${handleTranslateSubtitles}
+                        disabled=${progress.active}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-40 text-xs sm:text-sm font-medium text-white cursor-pointer"
+                      >
+                        <${Languages} className="w-4 h-4" />
+                        <span>Mulai Terjemahkan</span>
+                      </button>
+                    </div>
+                    <button
+                      onClick=${() => setActiveToolPanel('none')}
+                      className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 cursor-pointer"
+                    >
+                      <${X} className="w-4 h-4" />
+                    </button>
+                  </div>
+                `}
+              </div>
+            </div>
+          `}
+
+          <main className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <section className="lg:col-span-5 flex flex-col gap-4">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl flex flex-col">
+                <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+                    <${Film} className="w-4 h-4 text-indigo-400" />
+                    <span>Preview Media Sinkron</span>
+                  </div>
+                  <span className="text-xs font-mono px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-sky-400">
+                    ${msToSrtTime(currentTimeMs)}
+                  </span>
+                </div>
+
+                <div className="relative bg-black aspect-video flex items-center justify-center overflow-hidden">
+                  ${mediaInfo
+                    ? html`
+                        <div className="w-full h-full flex items-center justify-center">
+                          ${mediaInfo.type === 'video'
+                            ? html`
+                                <video
+                                  ref=${videoRef}
+                                  src=${mediaInfo.url}
+                                  controls=${true}
+                                  onTimeUpdate=${(e) =>
+                                    setCurrentTimeMs(Math.round(e.currentTarget.currentTime * 1000))}
+                                  onPlay=${() => setIsPlaying(true)}
+                                  onPause=${() => setIsPlaying(false)}
+                                  className="w-full h-full object-contain"
+                                ></video>
+                              `
+                            : html`
+                                <div className="w-full h-full flex flex-col items-center justify-center p-6 bg-gradient-to-b from-slate-900 to-slate-950">
+                                  <div className="w-16 h-16 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center mb-4">
+                                    <${Volume2} className="w-8 h-8 text-indigo-400" />
+                                  </div>
+                                  <p className="text-sm font-medium text-slate-200 text-center line-clamp-1 mb-4">
+                                    ${mediaInfo.name}
+                                  </p>
+                                  <audio
+                                    ref=${audioRef}
+                                    src=${mediaInfo.url}
+                                    controls=${true}
+                                    onTimeUpdate=${(e) =>
+                                      setCurrentTimeMs(Math.round(e.currentTarget.currentTime * 1000))}
+                                    onPlay=${() => setIsPlaying(true)}
+                                    onPause=${() => setIsPlaying(false)}
+                                    className="w-full max-w-md"
+                                  ></audio>
+                                </div>
+                              `}
+
+                          ${activeSubtitle &&
+                          activeSubtitle.text.trim() &&
+                          html`
+                            <div className="pointer-events-none absolute bottom-12 inset-x-4 flex justify-center">
+                              <div className="px-4 py-1.5 rounded-lg bg-black/80 border border-white/10 text-white text-center text-sm sm:text-base font-medium leading-snug whitespace-pre-line shadow-lg max-w-[92%]">
+                                ${activeSubtitle.text}
+                              </div>
+                            </div>
+                          `}
+                        </div>
+                      `
+                    : html`
+                        <div className="p-6 text-center flex flex-col items-center justify-center">
+                          <div className="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center mb-3">
+                            <${Film} className="w-6 h-6 text-slate-500" />
+                          </div>
+                          <p className="text-sm font-medium text-slate-300">Belum ada video atau audio dimuat</p>
+                          <p className="text-xs text-slate-500 mt-1 max-w-xs">
+                            Unggah video atau audio untuk mentranskripsi dengan AI sekaligus melihat preview subtitle secara sinkron.
+                          </p>
+                          <button
+                            onClick=${() => mediaInputRef.current?.click()}
+                            className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer"
+                          >
+                            <${Upload} className="w-3.5 h-3.5 text-indigo-400" />
+                            <span>Pilih File Video / Audio</span>
+                          </button>
+                        </div>
+                      `}
+                </div>
+
+                <div className="p-4 bg-slate-900/80 border-t border-slate-800 flex flex-col gap-3">
+                  ${mediaInfo
+                    ? html`
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="truncate text-slate-400">
+                            <span className="text-slate-200 font-medium">${mediaInfo.name}</span>${' '}
+                            <span>(${(mediaInfo.size / (1024 * 1024)).toFixed(2)} MB)</span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              onClick=${togglePlayPause}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 font-medium cursor-pointer"
+                            >
+                              ${isPlaying
+                                ? html`<${Pause} className="w-3.5 h-3.5" />`
+                                : html`<${Play} className="w-3.5 h-3.5" />`}
+                              <span>${isPlaying ? 'Jeda' : 'Putar'}</span>
+                            </button>
+                            <button
+                              onClick=${() => mediaInputRef.current?.click()}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                              title="Ganti file media"
+                            >
+                              <${RefreshCw} className="w-3.5 h-3.5" />
+                              <span>Ganti</span>
+                            </button>
+                          </div>
+                        </div>
+                      `
+                    : html`
+                        <div className="flex items-center justify-between text-xs text-slate-400">
+                          <span>Nama File Ekspor:</span>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value=${projectName}
+                              onChange=${(e) => setProjectName(e.target.value)}
+                              className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-slate-200 text-xs w-40 focus:outline-none focus:border-indigo-500"
+                            />
+                            <span className="text-slate-500">.srt</span>
+                          </div>
+                        </div>
+                      `}
+
+                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 text-xs text-slate-400 space-y-1">
+                    <div className="flex items-center gap-1.5 font-semibold text-slate-300">
+                      <${Info} className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Standar Validasi Format SRT</span>
+                    </div>
+                    <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-400">
+                      <li>Nomor urut berurutan mulai dari 1 tanpa melompat.</li>
+                      <li>Format waktu wajib <code className="text-slate-300">HH:MM:SS,mmm</code> dan tidak tumpang tindih.</li>
+                      <li>Maksimal 2 baris per blok, ideal ≤ 42 karakter per baris.</li>
+                      <li>Klik pada baris tabel di kanan untuk melompat ke waktu video.</li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="lg:col-span-7 flex flex-col bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl min-h-[540px] max-h-[calc(100vh-120px)]">
+              <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900">
+                <div className="flex items-center gap-2">
+                  <${SlidersHorizontal} className="w-4 h-4 text-indigo-400" />
+                  <h2 className="text-sm font-semibold text-white">Editor Subtitle</h2>
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono">
+                    ${subtitles.length} baris
+                  </span>
+                  ${selectedIds.size > 0 &&
+                  html`
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                      ${selectedIds.size} dipilih
+                    </span>
+                  `}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    onClick=${() => setAutoScroll((v) => !v)}
+                    className=${`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border transition cursor-pointer ${
+                      autoScroll
+                        ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-400'
+                    }`}
+                    title="Otomatis gulir tabel mengikuti baris subtitle aktif"
+                  >
+                    <${ArrowDownToLine} className="w-3.5 h-3.5" />
+                    <span>Auto-scroll</span>
+                  </button>
+
+                  ${selectedIds.size >= 2 &&
+                  html`
+                    <button
+                      onClick=${handleMergeSelected}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 cursor-pointer"
+                      title="Gabungkan baris-baris terpilih yang berurutan"
+                    >
+                      <${Merge} className="w-3.5 h-3.5" />
+                      <span>Gabung Terpilih</span>
+                    </button>
+                  `}
+
+                  ${selectedIds.size > 0 &&
+                  html`
+                    <button
+                      onClick=${handleDeleteSelected}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 cursor-pointer"
+                      title="Hapus semua baris yang dicentang"
+                    >
+                      <${Trash2} className="w-3.5 h-3.5" />
+                      <span>Hapus (${selectedIds.size})</span>
+                    </button>
+                  `}
+
+                  <button
+                    onClick=${() => handleAddRow()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition cursor-pointer"
+                  >
+                    <${Plus} className="w-3.5 h-3.5" />
+                    <span>Tambah Baris</span>
+                  </button>
+                </div>
+              </div>
+
+              ${subtitles.length === 0
+                ? html`
+                    <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+                      <div className="w-16 h-16 rounded-2xl bg-slate-800/80 border border-slate-700 flex items-center justify-center mb-4">
+                        <${FileText} className="w-8 h-8 text-indigo-400" />
+                      </div>
+                      <h3 className="text-base font-semibold text-white">Belum Ada Subtitle</h3>
+                      <p className="text-xs sm:text-sm text-slate-400 mt-1.5 max-w-md leading-relaxed">
+                        Mulai proyek Anda dengan mengunggah video/audio untuk transkripsi otomatis menggunakan Gemini AI, mengimpor file <code className="text-slate-300">.srt</code>, atau membuat baris subtitle pertama secara manual.
+                      </p>
+
+                      <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                        <button
+                          onClick=${() => mediaInputRef.current?.click()}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white shadow-lg shadow-indigo-500/20 transition cursor-pointer"
+                        >
+                          <${Sparkles} className="w-4 h-4" />
+                          <span>Unggah Video/Audio (AI)</span>
+                        </button>
+
+                        <button
+                          onClick=${() => srtInputRef.current?.click()}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm font-medium text-slate-200 transition cursor-pointer"
+                        >
+                          <${Upload} className="w-4 h-4 text-sky-400" />
+                          <span>Impor File .SRT</span>
+                        </button>
+
+                        <button
+                          onClick=${() => handleAddRow()}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-700/80 text-sm font-medium text-slate-300 transition cursor-pointer"
+                        >
+                          <${Plus} className="w-4 h-4 text-emerald-400" />
+                          <span>Tambah Baris Manual</span>
+                        </button>
+                      </div>
+                    </div>
+                  `
+                : html`
+                    <div className="flex-1 overflow-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur border-b border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          <tr>
+                            <th className="py-2.5 pl-3 pr-2 w-9">
+                              <input
+                                type="checkbox"
+                                checked=${subtitles.length > 0 && selectedIds.size === subtitles.length}
+                                onChange=${toggleSelectAll}
+                                className="rounded border-slate-600 bg-slate-900 text-indigo-500 cursor-pointer"
+                                title="Pilih semua baris"
+                              />
+                            </th>
+                            <th className="py-2.5 px-2 w-12 text-center">#</th>
+                            <th className="py-2.5 px-2 w-36">Waktu Mulai & Selesai</th>
+                            <th className="py-2.5 px-2">Teks Subtitle</th>
+                            <th className="py-2.5 px-2 w-24 text-right">Aksi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70 text-sm">
+                          ${subtitles.map((item, idx) => {
+                            const issues = validationMap[item.id] || [];
+                            const hasError = issues.some((i) => i.type === 'error');
+                            const hasWarning = issues.some((i) => i.type === 'warning');
+                            const isActive = activeSubtitle?.id === item.id;
+                            const isSelected = selectedIds.has(item.id);
+
+                            const textLines = item.text.split('\n');
+                            const lineLengths = textLines.map((l) => l.length);
+
+                            return html`
+                              <tr
+                                key=${item.id}
+                                ref=${(el) => {
+                                  rowRefs.current[item.id] = el;
+                                }}
+                                onClick=${() => {
+                                  const startMs = srtTimeToMs(item.startStr) ?? item.startTime;
+                                  jumpToTimeMs(startMs);
+                                }}
+                                className=${`group transition-colors cursor-pointer ${
+                                  isActive
+                                    ? 'bg-indigo-950/50 border-l-2 border-l-indigo-400'
+                                    : hasError
+                                    ? 'bg-rose-950/20 hover:bg-rose-950/30'
+                                    : hasWarning
+                                    ? 'bg-amber-950/15 hover:bg-amber-950/25'
+                                    : 'hover:bg-slate-800/40'
+                                }`}
+                              >
+                                <td
+                                  className="py-2.5 pl-3 pr-2 align-top"
+                                  onClick=${(e) => e.stopPropagation()}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked=${isSelected}
+                                    onChange=${() => toggleSelectOne(item.id)}
+                                    className="mt-1 rounded border-slate-600 bg-slate-900 text-indigo-500 cursor-pointer"
+                                  />
+                                </td>
+
+                                <td className="py-2.5 px-2 align-top text-center">
+                                  <div className="flex flex-col items-center gap-1">
+                                    <span
+                                      className=${`text-xs font-mono font-semibold px-1.5 py-0.5 rounded ${
+                                        isActive
+                                          ? 'bg-indigo-500 text-white'
+                                          : 'text-slate-400 bg-slate-800/70'
+                                      }`}
+                                    >
+                                      ${item.index}
+                                    </span>
+
+                                    ${issues.length > 0 &&
+                                    html`
+                                      <div
+                                        className="relative group/tip"
+                                        title=${issues.map((iss) => `• ${iss.message}`).join('\n')}
+                                      >
+                                        <${AlertTriangle}
+                                          className=${`w-4 h-4 ${
+                                            hasError ? 'text-rose-400' : 'text-amber-400'
+                                          }`}
+                                        />
+                                      </div>
+                                    `}
+                                  </div>
+                                </td>
+
+                                <td
+                                  className="py-2.5 px-2 align-top"
+                                  onClick=${(e) => e.stopPropagation()}
+                                >
+                                  <div className="flex flex-col gap-1.5">
+                                    <input
+                                      type="text"
+                                      value=${item.startStr}
+                                      onChange=${(e) => handleUpdateTimeStr(item.id, 'startStr', e.target.value)}
+                                      aria-label="Waktu mulai"
+                                      className=${`w-32 px-2 py-1 rounded bg-slate-950 border text-xs font-mono focus:outline-none ${
+                                        srtTimeToMs(item.startStr) === null
+                                          ? 'border-rose-500 text-rose-300'
+                                          : 'border-slate-700/90 text-slate-200 focus:border-indigo-500'
+                                      }`}
+                                    />
+                                    <input
+                                      type="text"
+                                      value=${item.endStr}
+                                      onChange=${(e) => handleUpdateTimeStr(item.id, 'endStr', e.target.value)}
+                                      aria-label="Waktu selesai"
+                                      className=${`w-32 px-2 py-1 rounded bg-slate-950 border text-xs font-mono focus:outline-none ${
+                                        srtTimeToMs(item.endStr) === null
+                                          ? 'border-rose-500 text-rose-300'
+                                          : 'border-slate-700/90 text-slate-200 focus:border-indigo-500'
+                                      }`}
+                                    />
+                                  </div>
+                                </td>
+
+                                <td
+                                  className="py-2.5 px-2 align-top"
+                                  onClick=${(e) => e.stopPropagation()}
+                                >
+                                  <textarea
+                                    rows=${Math.max(2, textLines.length)}
+                                    value=${item.text}
+                                    onChange=${(e) => handleUpdateText(item.id, e.target.value)}
+                                    placeholder="Ketik teks subtitle di sini..."
+                                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950/90 border border-slate-700/90 focus:border-indigo-500 focus:outline-none text-xs sm:text-sm text-slate-100 leading-snug resize-y"
+                                  ></textarea>
+
+                                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                    <div className="flex items-center gap-2 font-mono">
+                                      <span
+                                        className=${
+                                          textLines.length > 2
+                                            ? 'text-amber-400 font-semibold'
+                                            : 'text-slate-500'
+                                        }
+                                      >
+                                        ${textLines.length}/2 baris
+                                      </span>
+                                      <span className="text-slate-700">•</span>
+                                      <span
+                                        className=${
+                                          lineLengths.some((len) => len > 42)
+                                            ? 'text-amber-400 font-semibold'
+                                            : 'text-slate-500'
+                                        }
+                                      >
+                                        ${lineLengths.join(' / ')} kar (maks 42)
+                                      </span>
+                                    </div>
+
+                                    ${issues.length > 0 &&
+                                    html`
+                                      <div className="flex flex-wrap gap-1">
+                                        ${issues.map(
+                                          (iss, iIdx) => html`
+                                            <span
+                                              key=${iIdx}
+                                              className=${`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                                iss.type === 'error'
+                                                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                                                  : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                              }`}
+                                            >
+                                              ${iss.message}
+                                            </span>
+                                          `
+                                        )}
+                                      </div>
+                                    `}
+                                  </div>
+                                </td>
+
+                                <td
+                                  className="py-2.5 px-2 align-top text-right"
+                                  onClick=${(e) => e.stopPropagation()}
+                                >
+                                  <div className="inline-flex flex-wrap justify-end gap-1">
+                                    <button
+                                      onClick=${() => handleAddRow(idx)}
+                                      className="p-1.5 rounded hover:bg-slate-700 text-slate-400 hover:text-emerald-300 transition cursor-pointer"
+                                      title="Sisipkan baris baru di bawahnya"
+                                    >
+                                      <${Plus} className="w-3.5 h-3.5" />
+                                    </button>
+
+                                    <button
+                                      onClick=${() => handleSplitRow(item.id)}
+                                      className="p-1.5 rounded hover:bg-slate-700 text-slate-400 hover:text-sky-300 transition cursor-pointer"
+                                      title="Pecah baris ini menjadi 2 blok secara proporsional"
+                                    >
+                                      <${Scissors} className="w-3.5 h-3.5" />
+                                    </button>
+
+                                    ${idx < subtitles.length - 1 &&
+                                    html`
+                                      <button
+                                        onClick=${() => handleMergeWithNext(item.id)}
+                                        className="p-1.5 rounded hover:bg-slate-700 text-slate-400 hover:text-indigo-300 transition cursor-pointer"
+                                        title="Gabungkan dengan baris berikutnya"
+                                      >
+                                        <${Merge} className="w-3.5 h-3.5" />
+                                      </button>
+                                    `}
+
+                                    <button
+                                      onClick=${() => handleDeleteRow(item.id)}
+                                      className="p-1.5 rounded hover:bg-rose-950/70 text-slate-400 hover:text-rose-400 transition cursor-pointer"
+                                      title="Hapus baris ini"
+                                    >
+                                      <${Trash2} className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            `;
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  `}
+            </section>
+          </main>
+
+          ${showApiKeyModal &&
+          html`
+            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+              <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 shadow-2xl">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+                  <div className="flex items-center gap-2 font-semibold text-white">
+                    <${Key} className="w-4 h-4 text-indigo-400" />
+                    <span>Pengaturan Gemini API Key</span>
+                  </div>
+                  <button
+                    onClick=${() => setShowApiKeyModal(false)}
+                    className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 cursor-pointer"
+                  >
+                    <${X} className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="py-4 space-y-3 text-xs sm:text-sm text-slate-300">
+                  <p className="leading-relaxed text-slate-400">
+                    Karena aplikasi ini berjalan langsung di browser / <strong className="text-slate-200">GitHub Pages</strong>, API Key tidak disimpan di kode sumber publik. Masukkan Gemini API Key Anda untuk mengaktifkan transkripsi AI & terjemahan otomatis.
+                  </p>
+                  <p className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2.5">
+                    Keamanan: API Key hanya disimpan sementara di memori sesi tab browser (<code className="text-amber-200">sessionStorage</code>) dan otomatis terhapus saat tab ditutup.
+                  </p>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Gemini API Key
+                    </label>
+                    <input
+                      type="password"
+                      value=${tempKeyInput}
+                      onChange=${(e) => setTempKeyInput(e.target.value)}
+                      placeholder="AIzaSy..."
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Model Gemini AI
+                    </label>
+                    <select
+                      value=${tempModelInput}
+                      onChange=${(e) => setTempModelInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="gemini-3-flash-preview">gemini-3-flash-preview (Rekomendasi)</option>
+                      <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Cepat & Ringan)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-800 flex items-center justify-end gap-2">
+                  ${sessionApiKey &&
+                  html`
+                    <button
+                      onClick=${() => {
+                        saveSessionSettings('', tempModelInput);
+                        setTempKeyInput('');
+                        setShowApiKeyModal(false);
+                        showToast('API Key sesi telah dihapus dari memori.');
+                      }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium text-rose-300 hover:bg-rose-950/60 mr-auto cursor-pointer"
+                    >
+                      Hapus Key Sesi
+                    </button>
+                  `}
+                  <button
+                    onClick=${() => setShowApiKeyModal(false)}
+                    className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs sm:text-sm text-slate-300 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    onClick=${() => {
+                      saveSessionSettings(tempKeyInput, tempModelInput);
+                      setShowApiKeyModal(false);
+                      showToast(`Pengaturan sesi disimpan (${tempModelInput}).`);
+                    }}
+                    className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs sm:text-sm font-medium text-white cursor-pointer"
+                  >
+                    Simpan ke Sesi
+                  </button>
+                </div>
+              </div>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    const rootEl = document.getElementById('app');
+    if (rootEl) {
+      createRoot(rootEl).render(html`<${App} />`);
+    }
+  </script>
+</body>
+</html>
